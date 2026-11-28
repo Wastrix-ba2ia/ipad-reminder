@@ -281,7 +281,6 @@ struct RootView: View {
             let w = geo.size.width
             VStack(spacing: 0) {
                 header(h: h, w: w)
-                addButton(h: h, w: w)
                 listBlock(h: h, w: w)
                 footer(h: h, w: w)
             }
@@ -421,22 +420,6 @@ struct RootView: View {
         .padding(.top, h * 0.014)
     }
 
-    // 添加按钮（顶部居中）
-    @ViewBuilder func addButton(h: CGFloat, w: CGFloat) -> some View {
-        Button(action: { touched(); showAdd = true }) {
-            Text("＋ 添加事项")
-                .font(.system(size: h * 0.033, weight: .heavy))
-                .foregroundColor(Color(red: 252/255, green: 249/255, blue: 241/255))
-                .padding(.horizontal, h * 0.056)
-                .padding(.vertical, h * 0.019)
-                .background(Capsule().fill(Color.ink))
-        }
-        .buttonStyle(PlainButtonStyle())
-        .frame(maxWidth: .infinity)
-        .padding(.top, h * 0.022)
-        .padding(.bottom, h * 0.014)
-    }
-
     // 清单
     @ViewBuilder func listBlock(h: CGFloat, w: CGFloat) -> some View {
         let n = max(store.items.count, 1)
@@ -444,7 +427,7 @@ struct RootView: View {
         if store.items.isEmpty {
             VStack {
                 Spacer()
-                Text("清单是空的，点上面「＋ 添加事项」加一条")
+                Text("清单是空的，点下面「＋ 添加」加一条")
                     .font(.system(size: h * 0.032))
                     .foregroundColor(Color.inkFaint)
                 Spacer()
@@ -468,8 +451,8 @@ struct RootView: View {
     }
 
     @ViewBuilder func footer(h: CGFloat, w: CGFloat) -> some View {
-        HStack {
-            Text("点一行 = 完成 / 再点取消　　左右滑动 = 删除")
+        HStack(spacing: h * 0.018) {
+            Text("点一行 = 完成　左右滑动 = 删除")
                 .font(.system(size: h * 0.022))
                 .foregroundColor(Color.inkFaint)
                 .lineLimit(1)
@@ -479,6 +462,7 @@ struct RootView: View {
                 .font(.system(size: h * 0.018, weight: .bold))
                 .foregroundColor(Color.inkFaint)
                 .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Button(action: { touched(); showStats = true }) {
                 Text("统计")
                     .font(.system(size: h * 0.022, weight: .heavy))
@@ -488,8 +472,17 @@ struct RootView: View {
                     .background(Capsule().fill(Color.ink.opacity(0.05)))
             }
             .buttonStyle(PlainButtonStyle())
+            Button(action: { touched(); showAdd = true }) {
+                Text("＋ 添加")
+                    .font(.system(size: h * 0.024, weight: .heavy))
+                    .foregroundColor(Color(red: 252/255, green: 249/255, blue: 241/255))
+                    .padding(.horizontal, h * 0.026)
+                    .padding(.vertical, h * 0.008)
+                    .background(Capsule().fill(Color.ink))
+            }
+            .buttonStyle(PlainButtonStyle())
         }
-        .padding(.top, h * 0.016)
+        .padding(.top, h * 0.014)
     }
 
     // 文本
