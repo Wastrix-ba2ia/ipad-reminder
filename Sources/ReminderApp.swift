@@ -116,16 +116,33 @@ final class Store: ObservableObject {
     }
 
     private func seedIfEmpty() {
-        let seeded = UserDefaults.standard.bool(forKey: "seeded.v1")
-        guard !seeded, items.isEmpty else { return }
-        UserDefaults.standard.set(true, forKey: "seeded.v1")
-        let samples: [(String, String, String)] = [
-            ("09:00", "查看三店后台与夜间留言", "淘宝 / 拼多多 / 抖店"),
-            ("10:30", "打包发货", "缺货单当天回访"),
-            ("13:30", "回复客户咨询", "")
+        // v2：把电脑版面板里的真实清单作为初始数据
+        let keyV2 = "seeded.v2"
+        guard !UserDefaults.standard.bool(forKey: keyV2) else { return }
+        UserDefaults.standard.set(true, forKey: keyV2)
+
+        // 若之前装过旧版、里面还是那 3 条示例，就先清掉
+        let oldSamples = ["查看三店后台与夜间留言", "打包发货", "回复客户咨询"]
+        if !items.isEmpty && items.allSatisfy({ oldSamples.contains($0.title) }) {
+            items = []
+            stats = []
+        }
+        guard items.isEmpty else { return }
+
+        let real: [(String, Bool)] = [
+            ("金毛 郊狼 老虎 哈士奇 眼罩", true),
+            ("金郊虎哈下巴以及牙齿以及配套", false),
+            ("四款头骨生成上架包", false),
+            ("狐狸头骨联系卡洛因完成收尾。", false),
+            ("头骨展示网站收尾。", false),
+            ("赠品广告签设计。", false),
+            ("官网百度soso收录", true),
+            ("官网助手工单故障排除。完善", true)
         ]
-        for s in samples {
-            items.append(Item(time: s.0, title: s.1, note: s.2, start: Date()))
+        let t = Date()
+        for (title, done) in real {
+            items.append(Item(time: "全天", title: title, note: "",
+                              done: done, start: t, doneAt: done ? t : nil))
         }
         save()
     }

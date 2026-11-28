@@ -19,8 +19,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.xiaoxi.dailyreminder
         PRODUCT_NAME: Reminder
         GENERATE_INFOPLIST_FILE: "YES"
-        MARKETING_VERSION: "1.1"
-        CURRENT_PROJECT_VERSION: "2"
+        MARKETING_VERSION: "1.2"
+        CURRENT_PROJECT_VERSION: "3"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_CFBundleDisplayName: 当日提醒
         INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
