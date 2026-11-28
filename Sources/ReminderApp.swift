@@ -254,6 +254,24 @@ final class PCLink: ObservableObject {
     var fresh: Bool {
         return online && Date().timeIntervalSince(lastOK) < 12
     }
+
+    // 电脑上打好的字，取回来加进清单
+    var onItems: (([String]) -> Void)?
+
+    func pullPending() {
+        guard PCLink.enabled else { return }
+        guard let url = URL(string: "http://" + PCLink.host + "/pending") else { return }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            guard let d = data,
+                  let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let arr = o["items"] as? [String],
+                  !arr.isEmpty else { return }
+            DispatchQueue.main.async { self.onItems?(arr) }
+        }.resume()
+    }
 }
 
 // MARK: - 主界面
@@ -273,6 +291,7 @@ struct RootView: View {
     @StateObject private var pc = PCLink()
     @AppStorage("usePCIdle") private var usePCIdle: Bool = true
     @State private var lastPoll: Date = Date(timeIntervalSince1970: 0)
+    @State private var lastPull: Date = Date(timeIntervalSince1970: 0)
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -305,6 +324,11 @@ struct RootView: View {
                 lastPoll = t
                 pc.poll()
             }
+            // 每 5 秒取一次电脑上推过来的新事项
+            if t.timeIntervalSince(lastPull) >= 5 {
+                lastPull = t
+                pc.pullPending()
+            }
             guard antiBurnIn else {
                 if dimAmount != 0 { dimAmount = 0 }
                 return
@@ -328,6 +352,11 @@ struct RootView: View {
                 if dimAmount < 0.34 {
                     withAnimation(.easeInOut(duration: 15)) { dimAmount = 0.34 }
                 }
+            }
+        }
+        .onAppear {
+            pc.onItems = { lines in
+                for line in lines { store.add(line) }
             }
         }
         .sheet(isPresented: $showAdd) { AddSheet { text in store.add(text) } }
