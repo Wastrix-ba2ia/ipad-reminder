@@ -209,6 +209,53 @@ final class Store: ObservableObject {
     }
 }
 
+// MARK: - 电脑联动（问电脑「键鼠有没有在动」）
+final class PCLink: ObservableObject {
+    @Published var online = false
+    @Published var idle: Int = 0
+    @Published var lastOK: Date = Date(timeIntervalSince1970: 0)
+    private var inFlight = false
+
+    static var host: String {
+        let raw = (UserDefaults.standard.string(forKey: "pcHost") ?? "192.168.1.95").trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { return "192.168.1.95:19528" }
+        return raw.contains(":") ? raw : raw + ":19528"
+    }
+
+    static var enabled: Bool {
+        if UserDefaults.standard.object(forKey: "usePCIdle") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "usePCIdle")
+    }
+
+    func poll() {
+        guard PCLink.enabled, !inFlight else { return }
+        guard let url = URL(string: "http://" + PCLink.host + "/state") else { return }
+        inFlight = true
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 2.5
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            DispatchQueue.main.async {
+                self.inFlight = false
+                if let d = data,
+                   let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                   let i = o["idle"] as? Int {
+                    self.idle = i
+                    self.lastOK = Date()
+                    self.online = true
+                } else {
+                    self.online = false
+                }
+            }
+        }.resume()
+    }
+
+    // 12 秒没有回应就算失联，退回按本机触摸判断
+    var fresh: Bool {
+        return online && Date().timeIntervalSince(lastOK) < 12
+    }
+}
+
 // MARK: - 主界面
 struct RootView: View {
     @EnvironmentObject var store: Store
@@ -222,6 +269,10 @@ struct RootView: View {
     @State private var shiftAnchor: Date = Date()
     @State private var lastTouch: Date = Date()
     @State private var dimAmount: Double = 0
+    // 跟电脑联动：电脑键鼠有没有在动
+    @StateObject private var pc = PCLink()
+    @AppStorage("usePCIdle") private var usePCIdle: Bool = true
+    @State private var lastPoll: Date = Date(timeIntervalSince1970: 0)
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -250,28 +301,38 @@ struct RootView: View {
         .onReceive(tick) { t in
             now = t
             store.rolloverIfNeeded()
+            // 每 2 秒问一次电脑
+            if t.timeIntervalSince(lastPoll) >= 2 {
+                lastPoll = t
+                pc.poll()
+            }
             guard antiBurnIn else {
                 if dimAmount != 0 { dimAmount = 0 }
                 return
             }
-            // 每 4 分钟轻微位移一次，避免固定像素长期发亮
-            if t.timeIntervalSince(shiftAnchor) >= 240 {
+            // 有人用吗：电脑联动通着就以电脑键鼠为准，连不上才退回本机触摸
+            let pcFresh = usePCIdle && pc.fresh
+            let busy: Bool = pcFresh ? (pc.idle < 300) : (t.timeIntervalSince(lastTouch) < 300)
+            if pcFresh && pc.idle < 300 { lastTouch = t }
+            if busy {
                 shiftAnchor = t
-                withAnimation(.easeInOut(duration: 1.3)) {
-                    shiftIndex = (shiftIndex + 1) % 4
+                if dimAmount != 0 { withAnimation(.easeInOut(duration: 0.4)) { dimAmount = 0 } }
+            } else {
+                // 人真走了：每 4 分钟轻微位移一次，避免固定像素长期发亮
+                if t.timeIntervalSince(shiftAnchor) >= 240 {
+                    shiftAnchor = t
+                    withAnimation(.easeInOut(duration: 1.3)) {
+                        shiftIndex = (shiftIndex + 1) % 4
+                    }
                 }
-            }
-            // 5 分钟没人碰，整屏慢慢压暗
-            if t.timeIntervalSince(lastTouch) > 300 {
+                // 5 分钟没人用，整屏慢慢压暗
                 if dimAmount < 0.34 {
                     withAnimation(.easeInOut(duration: 15)) { dimAmount = 0.34 }
                 }
-            } else if dimAmount != 0 {
-                withAnimation(.easeInOut(duration: 0.4)) { dimAmount = 0 }
             }
         }
         .sheet(isPresented: $showAdd) { AddSheet { text in store.add(text) } }
-        .sheet(isPresented: $showStats) { StatsSheet() }
+        .sheet(isPresented: $showStats) { StatsSheet(pc: pc) }
     }
 
     // 四个很小的偏移点，肉眼几乎看不出，但像素不再固定
@@ -414,6 +475,10 @@ struct RootView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
             Spacer(minLength: h * 0.02)
+            Text(pcLabel())
+                .font(.system(size: h * 0.018, weight: .bold))
+                .foregroundColor(Color.inkFaint)
+                .lineLimit(1)
             Button(action: { touched(); showStats = true }) {
                 Text("统计")
                     .font(.system(size: h * 0.022, weight: .heavy))
@@ -455,6 +520,13 @@ struct RootView: View {
     }
     func clockSS() -> String {
         let f = DateFormatter(); f.dateFormat = "ss"; return f.string(from: now)
+    }
+    // 右下角那行小字：电脑现在算不算「有人在用」
+    func pcLabel() -> String {
+        if !usePCIdle { return "电脑联动 关" }
+        guard pc.fresh else { return "电脑 未连上" }
+        if pc.idle < 300 { return "电脑 在用" }
+        return "电脑 离开 \(pc.idle / 60) 分"
     }
 }
 
@@ -741,6 +813,9 @@ struct StatsSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.presentationMode) var pm
     @AppStorage("antiBurnIn") private var antiBurnIn: Bool = true
+    @AppStorage("usePCIdle") private var usePCIdle: Bool = true
+    @AppStorage("pcHost") private var pcHost: String = "192.168.1.95"
+    @ObservedObject var pc: PCLink
 
     var body: some View {
         GeometryReader { geo in
@@ -778,6 +853,40 @@ struct StatsSheet: View {
                 }
                 .padding(.bottom, h * 0.012)
                 .overlay(Rectangle().fill(Color.rule).frame(height: 1), alignment: .bottom)
+
+                HStack(spacing: h * 0.012) {
+                    VStack(alignment: .leading, spacing: h * 0.004) {
+                        Text("跟电脑联动")
+                            .font(.system(size: h * 0.026, weight: .heavy))
+                            .foregroundColor(Color.ink)
+                        Text("电脑键鼠一有动作就保持全亮，人离开电脑才压暗")
+                            .font(.system(size: h * 0.019))
+                            .foregroundColor(Color.inkFaint)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $usePCIdle)
+                        .labelsHidden()
+                }
+                .padding(.top, h * 0.012)
+                .padding(.bottom, h * 0.01)
+
+                HStack(spacing: h * 0.012) {
+                    TextField("192.168.1.95:19528", text: $pcHost)
+                        .font(.system(size: h * 0.022))
+                        .textFieldStyle(RoundedBorderTextFieldStyle())
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                        .keyboardType(.numbersAndPunctuation)
+                    Text(pc.fresh ? "已连上" : "未连上")
+                        .font(.system(size: h * 0.02, weight: .bold))
+                        .foregroundColor(pc.fresh ? Color.doneGreen : Color.accent)
+                        .fixedSize()
+                }
+                .padding(.bottom, h * 0.014)
+                .overlay(Rectangle().fill(Color.rule).frame(height: 1), alignment: .bottom)
+                .onAppear { pc.poll() }
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
