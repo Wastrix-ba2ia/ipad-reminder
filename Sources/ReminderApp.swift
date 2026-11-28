@@ -1,0 +1,775 @@
+import SwiftUI
+import UIKit
+import Combine
+
+// MARK: - 配色（与电脑版面板同一套纸面风格）
+extension Color {
+    static let paperTop   = Color(red: 254/255, green: 252/255, blue: 247/255)
+    static let paperBottom = Color(red: 244/255, green: 239/255, blue: 228/255)
+    static let ink        = Color(red: 38/255,  green: 36/255,  blue: 32/255)
+    static let inkSoft    = Color(red: 124/255, green: 115/255, blue: 97/255)
+    static let inkFaint   = Color(red: 156/255, green: 146/255, blue: 128/255)
+    static let accent     = Color(red: 178/255, green: 74/255,  blue: 56/255)
+    static let accentDeep = Color(red: 140/255, green: 58/255,  blue: 44/255)
+    static let doneGreen  = Color(red: 96/255,  green: 116/255, blue: 96/255)
+    static let rule       = Color(red: 228/255, green: 220/255, blue: 205/255)
+    static let ruleSoft   = Color(red: 236/255, green: 230/255, blue: 218/255)
+
+    static let timeColors: [Color] = [
+        Color(red: 74/255,  green: 101/255, blue: 120/255),
+        Color(red: 166/255, green: 108/255, blue: 72/255),
+        Color(red: 106/255, green: 120/255, blue: 84/255),
+        Color(red: 118/255, green: 102/255, blue: 124/255),
+        Color(red: 166/255, green: 86/255,  blue: 74/255),
+        Color(red: 92/255,  green: 98/255,  blue: 126/255)
+    ]
+    static func timeColor(_ i: Int) -> Color { timeColors[((i % timeColors.count) + timeColors.count) % timeColors.count] }
+}
+
+// MARK: - 数据
+struct Item: Identifiable, Codable, Equatable {
+    var id: UUID = UUID()
+    var time: String = "全天"
+    var title: String = ""
+    var note: String = ""
+    var done: Bool = false
+    var start: Date = Date()
+    var doneAt: Date? = nil
+}
+
+struct StatRecord: Identifiable, Codable {
+    var id: UUID = UUID()
+    var title: String
+    var start: Date
+    var at: Date
+}
+
+private struct Payload: Codable {
+    var day: String
+    var deletedToday: Int
+    var items: [Item]
+    var stats: [StatRecord]
+}
+
+// MARK: - 存储
+final class Store: ObservableObject {
+    @Published var items: [Item] = []
+    @Published var stats: [StatRecord] = []
+    @Published var deletedToday: Int = 0
+    private var day: String = ""
+
+    private let key = "dailyWorkReminder.v1"
+
+    init() {
+        load()
+        rolloverIfNeeded()
+        seedIfEmpty()
+    }
+
+    // 当天日期串
+    static func dayString(_ d: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    static func stamp(_ d: Date = Date()) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: d)
+    }
+
+    func undoneCount() -> Int { items.filter { !$0.done }.count }
+    func doneCount() -> Int { items.filter { $0.done }.count + deletedToday }
+
+    private func load() {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let p = try? JSONDecoder().decode(Payload.self, from: data) else { return }
+        day = p.day
+        items = p.items
+        stats = p.stats
+        deletedToday = p.deletedToday
+    }
+
+    func save() {
+        let p = Payload(day: day.isEmpty ? Store.dayString() : day,
+                        deletedToday: deletedToday, items: items, stats: stats)
+        if let data = try? JSONEncoder().encode(p) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    /// 跨天：清掉昨天及更早完成的条目，未完成的留着并保留起始时间；当天完成计数归零
+    func rolloverIfNeeded() {
+        let t = Store.dayString()
+        if day.isEmpty { day = t; save(); return }
+        guard day != t else { return }
+        let calendar = Calendar.current
+        items = items.filter { item in
+            guard item.done else { return true }
+            guard let at = item.doneAt else { return false }
+            return calendar.isDateInToday(at)   // 今天刚完成但已跨零点的情况保留
+        }
+        deletedToday = 0
+        day = t
+        save()
+    }
+
+    private func seedIfEmpty() {
+        let seeded = UserDefaults.standard.bool(forKey: "seeded.v1")
+        guard !seeded, items.isEmpty else { return }
+        UserDefaults.standard.set(true, forKey: "seeded.v1")
+        let samples: [(String, String, String)] = [
+            ("09:00", "查看三店后台与夜间留言", "淘宝 / 拼多多 / 抖店"),
+            ("10:30", "打包发货", "缺货单当天回访"),
+            ("13:30", "回复客户咨询", "")
+        ]
+        for s in samples {
+            items.append(Item(time: s.0, title: s.1, note: s.2, start: Date()))
+        }
+        save()
+    }
+
+    // MARK: 操作
+    func toggle(_ id: UUID) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].done.toggle()
+        if items[i].done {
+            let at = Date()
+            items[i].doneAt = at
+            stats.append(StatRecord(title: items[i].title, start: items[i].start, at: at))
+        } else {
+            if let at = items[i].doneAt {
+                if let s = stats.lastIndex(where: { $0.at == at && $0.title == items[i].title }) {
+                    stats.remove(at: s)
+                }
+            }
+            items[i].doneAt = nil
+        }
+        save()
+    }
+
+    func remove(_ id: UUID) {
+        items.removeAll { $0.id == id }
+        deletedToday += 1
+        save()
+    }
+
+    func add(_ text: String) {
+        var s = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return }
+        var time = "全天"
+        var body = s
+        // 开头的时间：9:00 / 09：00 + 空格
+        let pattern = "^([0-9]{1,2}[:：][0-9]{2})\\s+"
+        if let re = try? NSRegularExpression(pattern: pattern),
+           let m = re.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+           let r = Range(m.range, in: s) {
+            time = String(s[r]).trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "：", with: ": ")
+            time = time.replacingOccurrences(of: ": ", with: ":")
+            body = String(s[r.upperBound...])
+        }
+        var note = ""
+        if let r = body.range(of: "——") {
+            note = String(body[r.upperBound...]).trimmingCharacters(in: .whitespaces)
+            body = String(body[..<r.lowerBound])
+        }
+        body = body.trimmingCharacters(in: .whitespaces)
+        s = body
+        guard !s.isEmpty else { return }
+        items.append(Item(time: time, title: body, note: note, start: Date()))
+        save()
+    }
+
+    func minutes(_ s: StatRecord) -> Int {
+        max(1, Int(s.at.timeIntervalSince(s.start) / 60))
+    }
+
+    func span(_ m: Int) -> String {
+        if m < 60 { return "\(m) 分钟" }
+        let hh = m / 60, mm = m % 60
+        return mm == 0 ? "\(hh) 小时" : "\(hh) 小时 \(mm) 分"
+    }
+}
+
+// MARK: - 主界面
+struct RootView: View {
+    @EnvironmentObject var store: Store
+    @State private var showAdd = false
+    @State private var showStats = false
+    @State private var now = Date()
+    @State private var confirmID: UUID? = nil
+    // 防烧屏
+    @AppStorage("antiBurnIn") private var antiBurnIn: Bool = true
+    @State private var shiftIndex: Int = 0
+    @State private var shiftAnchor: Date = Date()
+    @State private var lastTouch: Date = Date()
+    @State private var dimAmount: Double = 0
+    private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = geo.size.height
+            let w = geo.size.width
+            VStack(spacing: 0) {
+                header(h: h, w: w)
+                addButton(h: h, w: w)
+                listBlock(h: h, w: w)
+                footer(h: h, w: w)
+            }
+            .padding(.horizontal, h * 0.044)
+            .padding(.top, h * 0.026)
+            .padding(.bottom, h * 0.016)
+            .offset(x: antiBurnIn ? shiftOffset(h).width : 0,
+                    y: antiBurnIn ? shiftOffset(h).height : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(
+                LinearGradient(gradient: Gradient(colors: [.paperTop, .paperBottom]),
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+            )
+            .overlay(dimLayer(h: h))
+        }
+        .onReceive(tick) { t in
+            now = t
+            store.rolloverIfNeeded()
+            guard antiBurnIn else {
+                if dimAmount != 0 { dimAmount = 0 }
+                return
+            }
+            // 每 4 分钟轻微位移一次，避免固定像素长期发亮
+            if t.timeIntervalSince(shiftAnchor) >= 240 {
+                shiftAnchor = t
+                withAnimation(.easeInOut(duration: 1.3)) {
+                    shiftIndex = (shiftIndex + 1) % 4
+                }
+            }
+            // 5 分钟没人碰，整屏慢慢压暗
+            if t.timeIntervalSince(lastTouch) > 300 {
+                if dimAmount < 0.34 {
+                    withAnimation(.easeInOut(duration: 15)) { dimAmount = 0.34 }
+                }
+            } else if dimAmount != 0 {
+                withAnimation(.easeInOut(duration: 0.4)) { dimAmount = 0 }
+            }
+        }
+        .sheet(isPresented: $showAdd) { AddSheet { text in store.add(text) } }
+        .sheet(isPresented: $showStats) { StatsSheet() }
+    }
+
+    // 四个很小的偏移点，肉眼几乎看不出，但像素不再固定
+    func shiftOffset(_ h: CGFloat) -> CGSize {
+        let a = h * 0.004
+        switch shiftIndex % 4 {
+        case 1: return CGSize(width: a, height: 0)
+        case 2: return CGSize(width: a, height: a * 0.7)
+        case 3: return CGSize(width: 0, height: a * 0.7)
+        default: return .zero
+        }
+    }
+
+    @ViewBuilder func dimLayer(h: CGFloat) -> some View {
+        ZStack {
+            Color.black.opacity(dimAmount).ignoresSafeArea()
+            if dimAmount > 0.05 {
+                VStack(spacing: h * 0.006) {
+                    Text("轻触唤醒").font(.system(size: h * 0.03, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.55))
+                    Text("屏幕已自动压暗").font(.system(size: h * 0.018))
+                        .foregroundColor(.white.opacity(0.3))
+                }
+                .opacity(min(1, dimAmount * 3))
+            }
+        }
+        .allowsHitTesting(dimAmount > 0.05)
+        .onTapGesture { lastTouch = Date() }
+    }
+
+    func touched() { lastTouch = Date() }
+
+    // 顶部
+    @ViewBuilder func header(h: CGFloat, w: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: h * 0.02) {
+            VStack(alignment: .leading, spacing: h * 0.004) {
+                HStack(spacing: h * 0.012) {
+                    Circle().fill(Color.accent)
+                        .frame(width: h * 0.015, height: h * 0.015)
+                    Text("今日工作提醒")
+                        .font(.system(size: h * 0.025, weight: .bold))
+                        .foregroundColor(Color.inkSoft)
+                }
+                Text(greeting())
+                    .font(.system(size: h * 0.082, weight: .heavy))
+                    .foregroundColor(Color.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                HStack {
+                    Text(dateLine())
+                        .font(.system(size: h * 0.026))
+                        .foregroundColor(Color.inkSoft)
+                    Spacer(minLength: h * 0.02)
+                    Text(progressText())
+                        .font(.system(size: h * 0.026, weight: .bold))
+                        .foregroundColor(Color(red: 110/255, green: 101/255, blue: 85/255))
+                }
+                progressBar(h: h)
+            }
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(clockHM())
+                    .font(.system(size: h * 0.084, weight: .light, design: .rounded))
+                    .foregroundColor(Color.ink)
+                    .monospacedDigit()
+                Text(clockSS())
+                    .font(.system(size: h * 0.026))
+                    .foregroundColor(Color.inkFaint)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    @ViewBuilder func progressBar(h: CGFloat) -> some View {
+        let u = store.undoneCount(), d = store.doneCount()
+        let ratio: CGFloat = (u + d) == 0 ? 0 : CGFloat(d) / CGFloat(u + d)
+        ZStack(alignment: .leading) {
+            Capsule().fill(Color.rule.opacity(0.75))
+                .frame(height: h * 0.005)
+            GeometryReader { g in
+                Capsule().fill(Color.accent)
+                    .frame(width: g.size.width * ratio, height: h * 0.005)
+            }
+            .frame(height: h * 0.005)
+        }
+        .frame(height: h * 0.005)
+        .padding(.top, h * 0.014)
+    }
+
+    // 添加按钮（顶部居中）
+    @ViewBuilder func addButton(h: CGFloat, w: CGFloat) -> some View {
+        Button(action: { touched(); showAdd = true }) {
+            Text("＋ 添加事项")
+                .font(.system(size: h * 0.033, weight: .heavy))
+                .foregroundColor(Color(red: 252/255, green: 249/255, blue: 241/255))
+                .padding(.horizontal, h * 0.056)
+                .padding(.vertical, h * 0.019)
+                .background(Capsule().fill(Color.ink))
+        }
+        .buttonStyle(PlainButtonStyle())
+        .frame(maxWidth: .infinity)
+        .padding(.top, h * 0.022)
+        .padding(.bottom, h * 0.014)
+    }
+
+    // 清单
+    @ViewBuilder func listBlock(h: CGFloat, w: CGFloat) -> some View {
+        let n = max(store.items.count, 1)
+        let k: CGFloat = n <= 7 ? 1 : max(0.62, 7 / CGFloat(n))
+        if store.items.isEmpty {
+            VStack {
+                Spacer()
+                Text("清单是空的，点上面「＋ 添加事项」加一条")
+                    .font(.system(size: h * 0.032))
+                    .foregroundColor(Color.inkFaint)
+                Spacer()
+            }
+        } else {
+            VStack(spacing: 0) {
+                ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
+                    RowView(item: item, idx: idx, h: h, w: w, k: k, confirmID: $confirmID,
+                            onToggle: { store.toggle(item.id) },
+                            onDelete: { store.remove(item.id) },
+                            onTouch: { touched() })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if idx != store.items.count - 1 {
+                        Rectangle().fill(Color.rule)
+                            .frame(height: 1)
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    @ViewBuilder func footer(h: CGFloat, w: CGFloat) -> some View {
+        HStack {
+            Text("点一行 = 完成 / 再点取消　　左右滑动 = 删除")
+                .font(.system(size: h * 0.022))
+                .foregroundColor(Color.inkFaint)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Spacer(minLength: h * 0.02)
+            Button(action: { touched(); showStats = true }) {
+                Text("统计")
+                    .font(.system(size: h * 0.022, weight: .heavy))
+                    .foregroundColor(Color.inkSoft)
+                    .padding(.horizontal, h * 0.016)
+                    .padding(.vertical, h * 0.006)
+                    .background(Capsule().fill(Color.ink.opacity(0.05)))
+            }
+            .buttonStyle(PlainButtonStyle())
+        }
+        .padding(.top, h * 0.016)
+    }
+
+    // 文本
+    func greeting() -> String {
+        let hh = Calendar.current.component(.hour, from: now)
+        if hh < 6 { return "夜深了" }
+        if hh < 9 { return "早上好" }
+        if hh < 12 { return "上午好" }
+        if hh < 14 { return "中午好" }
+        if hh < 18 { return "下午好" }
+        return "晚上好"
+    }
+    func dateLine() -> String {
+        let c = Calendar.current
+        let comp = c.dateComponents([.year, .month, .day, .weekday], from: now)
+        let week = ["星期日","星期一","星期二","星期三","星期四","星期五","星期六"]
+        let wi = (comp.weekday ?? 1) - 1
+        return "\(comp.year ?? 0)年\(comp.month ?? 0)月\(comp.day ?? 0)日 · \(week[max(0, min(6, wi))])"
+    }
+    func progressText() -> String {
+        let u = store.undoneCount(), d = store.doneCount()
+        if store.items.isEmpty && d == 0 { return "今天还没有安排" }
+        if u == 0 { return "今天全部完成 · 共 \(d) 件" }
+        return "还剩 \(u) 件 · 已完成 \(d)"
+    }
+    func clockHM() -> String {
+        let f = DateFormatter(); f.dateFormat = "HH:mm"; return f.string(from: now)
+    }
+    func clockSS() -> String {
+        let f = DateFormatter(); f.dateFormat = "ss"; return f.string(from: now)
+    }
+}
+
+// MARK: - 一行
+struct RowView: View {
+    let item: Item
+    let idx: Int
+    let h: CGFloat
+    let w: CGFloat
+    let k: CGFloat
+    @Binding var confirmID: UUID?
+    let onToggle: () -> Void
+    let onDelete: () -> Void
+    let onTouch: () -> Void
+
+    @State private var dx: CGFloat = 0
+    @State private var dragging = false
+
+    private var color: Color { Color.timeColor(idx) }
+
+    var body: some View {
+        ZStack {
+            if confirmID == item.id {
+                confirmBar
+            } else {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { v in
+                                onTouch()
+                                dragging = true
+                                dx = v.translation.width
+                            }
+                            .onEnded { v in
+                                let moved = v.translation.width
+                                dx = 0
+                                dragging = false
+                                if abs(moved) >= w * 0.06 {
+                                    withAnimation(.easeOut(duration: 0.15)) { confirmID = item.id }
+                                } else if abs(moved) < 8 {
+                                    onToggle()
+                                }
+                            }
+                    )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    var content: some View {
+        HStack(spacing: 0) {
+            Text(item.time)
+                .font(.system(size: h * 0.024, weight: .heavy))
+                .foregroundColor(item.done ? Color.inkFaint : color)
+                .frame(width: h * 0.17, alignment: .leading)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+
+            VStack(alignment: .leading, spacing: h * 0.003) {
+                HStack(spacing: h * 0.012) {
+                    Text(item.title)
+                        .font(.system(size: h * 0.056 * k, weight: .heavy))
+                        .foregroundColor(item.done ? Color(red: 150/255, green: 142/255, blue: 128/255) : Color.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.55)
+                        .overlay(
+                            Group {
+                                if item.done {
+                                    Rectangle()
+                                        .fill(Color(red: 186/255, green: 74/255, blue: 56/255))
+                                        .frame(height: max(2, h * 0.0028))
+                                }
+                            }
+                        )
+                    if item.done {
+                        Text("已完成")
+                            .font(.system(size: h * 0.0175, weight: .bold))
+                            .foregroundColor(Color.doneGreen)
+                            .fixedSize()
+                    }
+                }
+                if !item.note.isEmpty {
+                    Text(item.note)
+                        .font(.system(size: h * 0.023 * k))
+                        .foregroundColor(item.done ? Color(red: 176/255, green: 169/255, blue: 155/255) : Color.inkSoft)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.trailing, h * 0.03)
+
+            Rectangle()
+                .fill(item.done ? Color(red: 206/255, green: 198/255, blue: 184/255) : color)
+                .frame(width: h * 0.0045, height: h * 0.07)
+                .clipShape(Capsule())
+        }
+        .padding(.vertical, h * 0.004)
+        .offset(x: dragging ? dx : 0)
+        .overlay(
+            HStack {
+                if dragging && dx > 0 { deletePill() }
+                if dragging && dx <= 0 { Spacer(); deletePill() }
+            }
+        )
+        .allowsHitTesting(true)
+    }
+
+    func deletePill() -> some View {
+        Text(dx > 0 ? "← 删除" : "删除 →")
+            .font(.system(size: h * 0.024, weight: .heavy))
+            .foregroundColor(Color(red: 253/255, green: 246/255, blue: 240/255))
+            .padding(.horizontal, h * 0.022)
+            .padding(.vertical, h * 0.008)
+            .background(Capsule().fill(Color(red: 204/255, green: 88/255, blue: 70/255)))
+            .padding(.horizontal, h * 0.01)
+    }
+
+    var confirmBar: some View {
+        HStack(spacing: h * 0.02) {
+            Text("「\(item.title)」删掉吗？")
+                .font(.system(size: h * 0.03, weight: .heavy))
+                .foregroundColor(Color(red: 146/255, green: 58/255, blue: 44/255))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            Spacer(minLength: 0)
+            Button(action: {
+                withAnimation(.easeOut(duration: 0.15)) { confirmID = nil }
+            }) {
+                Text("取消")
+                    .font(.system(size: h * 0.028, weight: .heavy))
+                    .foregroundColor(Color(red: 118/255, green: 106/255, blue: 90/255))
+                    .padding(.horizontal, h * 0.034)
+                    .padding(.vertical, h * 0.012)
+                    .background(Capsule().fill(Color(red: 240/255, green: 231/255, blue: 218/255)))
+            }
+            .buttonStyle(PlainButtonStyle())
+
+            Button(action: {
+                confirmID = nil
+                onDelete()
+            }) {
+                Text("删掉")
+                    .font(.system(size: h * 0.028, weight: .heavy))
+                    .foregroundColor(Color(red: 253/255, green: 248/255, blue: 242/255))
+                    .padding(.horizontal, h * 0.034)
+                    .padding(.vertical, h * 0.012)
+                    .background(Capsule().fill(Color(red: 190/255, green: 70/255, blue: 55/255)))
+            }
+            .buttonStyle(PlainButtonStyle())
+        }
+        .padding(.horizontal, h * 0.026)
+        .padding(.vertical, h * 0.01)
+        .background(
+            RoundedRectangle(cornerRadius: h * 0.02)
+                .fill(Color(red: 250/255, green: 240/255, blue: 234/255))
+                .overlay(RoundedRectangle(cornerRadius: h * 0.02)
+                    .stroke(Color(red: 226/255, green: 196/255, blue: 184/255), lineWidth: 1.5))
+        )
+        .padding(.horizontal, h * 0.004)
+        .transition(.opacity)
+    }
+}
+
+// MARK: - 添加
+struct AddSheet: View {
+    @Environment(\.presentationMode) var pm
+    let onSave: (String) -> Void
+    @State private var text: String = ""
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = geo.size.height
+            VStack(alignment: .leading, spacing: 0) {
+            Text("添加事项")
+                .font(.system(size: h * 0.034, weight: .heavy))
+                .foregroundColor(Color.ink)
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $text)
+                    .font(.system(size: h * 0.03))
+                    .foregroundColor(Color.ink)
+                    .padding(.horizontal, h * 0.016)
+                    .padding(.vertical, h * 0.012)
+                    .background(Color.white.opacity(0.001))
+                if text.isEmpty {
+                    Text("例：10:30 打包发货 —— 缺货单当天回访")
+                        .font(.system(size: h * 0.03))
+                        .foregroundColor(Color.inkFaint.opacity(0.8))
+                        .padding(.horizontal, h * 0.024)
+                        .padding(.vertical, h * 0.022)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onAppear {
+                UITextView.appearance().backgroundColor = .clear
+            }
+            .frame(height: h * 0.2)
+            .background(
+                RoundedRectangle(cornerRadius: h * 0.02)
+                    .fill(Color(red: 255/255, green: 254/255, blue: 251/255))
+                    .overlay(RoundedRectangle(cornerRadius: h * 0.02)
+                        .stroke(Color(red: 221/255, green: 211/255, blue: 193/255), lineWidth: 1.5))
+            )
+            .padding(.top, h * 0.018)
+
+            Text("时间写在最前面可省略；备注用「——」隔开。换行可一次加多条。")
+                .font(.system(size: h * 0.022))
+                .foregroundColor(Color(red: 138/255, green: 129/255, blue: 114/255))
+                .padding(.top, h * 0.016)
+
+            HStack(spacing: h * 0.02) {
+                Spacer()
+                Button(action: { pm.wrappedValue.dismiss() }) {
+                    Text("取消")
+                        .font(.system(size: h * 0.03, weight: .heavy))
+                        .foregroundColor(Color(red: 118/255, green: 106/255, blue: 90/255))
+                        .padding(.horizontal, h * 0.044)
+                        .padding(.vertical, h * 0.016)
+                        .background(Capsule().fill(Color(red: 239/255, green: 231/255, blue: 217/255)))
+                }
+                .buttonStyle(PlainButtonStyle())
+
+                Button(action: {
+                    text.components(separatedBy: "\n").forEach { line in
+                        if !line.trimmingCharacters(in: .whitespaces).isEmpty { onSave(line) }
+                    }
+                    pm.wrappedValue.dismiss()
+                }) {
+                    Text("保存")
+                        .font(.system(size: h * 0.03, weight: .heavy))
+                        .foregroundColor(Color(red: 252/255, green: 249/255, blue: 241/255))
+                        .padding(.horizontal, h * 0.044)
+                        .padding(.vertical, h * 0.016)
+                        .background(Capsule().fill(Color.ink))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            .padding(.top, h * 0.026)
+        }
+        .padding(h * 0.04)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(red: 250/255, green: 245/255, blue: 234/255).ignoresSafeArea())
+        }
+    }
+}
+
+// MARK: - 统计
+struct StatsSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.presentationMode) var pm
+    @AppStorage("antiBurnIn") private var antiBurnIn: Bool = true
+
+    var body: some View {
+        GeometryReader { geo in
+            let h = geo.size.height
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text("工作统计")
+                        .font(.system(size: h * 0.034, weight: .heavy))
+                        .foregroundColor(Color.ink)
+                    Spacer()
+                    Button(action: { pm.wrappedValue.dismiss() }) {
+                        Text("关闭")
+                            .font(.system(size: h * 0.026, weight: .heavy))
+                            .foregroundColor(Color.inkSoft)
+                            .padding(.horizontal, h * 0.03)
+                            .padding(.vertical, h * 0.01)
+                            .background(Capsule().fill(Color(red: 239/255, green: 231/255, blue: 217/255)))
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+                .padding(.bottom, h * 0.014)
+
+                HStack(spacing: h * 0.012) {
+                    VStack(alignment: .leading, spacing: h * 0.004) {
+                        Text("防烧屏")
+                            .font(.system(size: h * 0.026, weight: .heavy))
+                            .foregroundColor(Color.ink)
+                        Text("每 4 分钟轻微位移 · 5 分钟无操作自动压暗")
+                            .font(.system(size: h * 0.019))
+                            .foregroundColor(Color.inkFaint)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $antiBurnIn)
+                        .labelsHidden()
+                }
+                .padding(.bottom, h * 0.012)
+                .overlay(Rectangle().fill(Color.rule).frame(height: 1), alignment: .bottom)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if store.stats.isEmpty {
+                            Text("还没有完成记录，回去点几行试试")
+                                .font(.system(size: h * 0.03))
+                                .foregroundColor(Color(red: 161/255, green: 150/255, blue: 130/255))
+                                .padding(.vertical, h * 0.03)
+                        }
+                        ForEach(store.stats.reversed()) { s in
+                            VStack(alignment: .leading, spacing: h * 0.006) {
+                                Text(s.title)
+                                    .font(.system(size: h * 0.03, weight: .heavy))
+                                    .foregroundColor(Color.ink)
+                                Text("完成 \(Store.stamp(s.at))　　用时 \(store.span(store.minutes(s)))　　开始 \(Store.stamp(s.start))")
+                                    .font(.system(size: h * 0.023))
+                                    .foregroundColor(Color.inkSoft)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, h * 0.014)
+                            .overlay(
+                                Rectangle().fill(Color.rule).frame(height: 1),
+                                alignment: .bottom
+                            )
+                        }
+                    }
+                }
+            }
+            .padding(h * 0.04)
+            .background(Color(red: 250/255, green: 245/255, blue: 234/255).ignoresSafeArea())
+        }
+    }
+}
+
+// MARK: - 入口
+@main
+struct ReminderApp: App {
+    @StateObject private var store = Store()
+    var body: some Scene {
+        WindowGroup {
+            RootView().environmentObject(store)
+        }
+    }
+}
