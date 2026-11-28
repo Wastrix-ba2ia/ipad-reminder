@@ -391,7 +391,7 @@ struct RootView: View {
         } else {
             VStack(spacing: 0) {
                 ForEach(Array(store.items.enumerated()), id: \.element.id) { idx, item in
-                    RowView(item: item, idx: idx, h: h, w: w, k: k, confirmID: $confirmID,
+                    RowView(item: item, idx: idx, h: h, w: w, k: k, now: now, confirmID: $confirmID,
                             onToggle: { store.toggle(item.id) },
                             onDelete: { store.remove(item.id) },
                             onTouch: { touched() })
@@ -465,6 +465,7 @@ struct RowView: View {
     let h: CGFloat
     let w: CGFloat
     let k: CGFloat
+    let now: Date
     @Binding var confirmID: UUID?
     let onToggle: () -> Void
     let onDelete: () -> Void
@@ -474,6 +475,28 @@ struct RowView: View {
     @State private var dragging = false
 
     private var color: Color { Color.timeColor(idx) }
+
+    // 从「添加到清单」的那一刻开始计时；点了完成就冻结，成为这一件的用时
+    private var seconds: Int {
+        let end = item.done ? (item.doneAt ?? now) : now
+        return max(0, Int(end.timeIntervalSince(item.start)))
+    }
+
+    private var elapsedText: String {
+        let s = seconds
+        if item.done {
+            if s < 60 { return "\(s)秒" }
+            let m = s / 60
+            if m < 60 { return "\(m)分" }
+            let hh = m / 60, mm = m % 60
+            return mm == 0 ? "\(hh)时" : "\(hh)时\(mm)分"
+        }
+        let hh = s / 3600, mm = (s % 3600) / 60, ss = s % 60
+        if hh > 0 { return String(format: "%d:%02d:%02d", hh, mm, ss) }
+        return String(format: "%02d:%02d", mm, ss)
+    }
+
+    private var subTimeText: String { item.time == "全天" ? "" : item.time }
 
     var body: some View {
         ZStack {
@@ -509,12 +532,21 @@ struct RowView: View {
 
     var content: some View {
         HStack(spacing: 0) {
-            Text(item.time)
-                .font(.system(size: h * 0.024, weight: .heavy))
-                .foregroundColor(item.done ? Color.inkFaint : color)
-                .frame(width: h * 0.17, alignment: .leading)
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
+            VStack(alignment: .leading, spacing: h * 0.002) {
+                Text(elapsedText)
+                    .font(.system(size: h * 0.026, weight: .heavy, design: .monospaced))
+                    .foregroundColor(item.done ? Color.doneGreen : color)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
+                if !subTimeText.isEmpty {
+                    Text(subTimeText)
+                        .font(.system(size: h * 0.016, weight: .bold))
+                        .foregroundColor(Color.inkFaint)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                }
+            }
+            .frame(width: h * 0.19, alignment: .leading)
 
             VStack(alignment: .leading, spacing: h * 0.003) {
                 HStack(spacing: h * 0.012) {
