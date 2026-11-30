@@ -363,6 +363,8 @@ struct RootView: View {
             pc.onItems = { lines in
                 for line in lines { store.add(line) }
             }
+            // 面板常亮：由 App 顶住，不被「自动锁定」打断
+            UIApplication.shared.isIdleTimerDisabled = !sleeping
         }
         .onChange(of: scenePhase) { p in
             // 从后台回到前台时，避免屏幕还停在黑屏
@@ -407,13 +409,17 @@ struct RootView: View {
         savedBrightness = UIScreen.main.brightness
         sleeping = true
         dimAmount = 0
-        // 亮度归零 + 全黑遮罩，看起来就是关机熄屏
+        // 先黑屏给反馈，同时把「禁止休眠」放掉，
+        // 交给系统按「自动锁定」真正熄屏（背光全灭、整机低功耗待机）
         UIScreen.main.brightness = 0
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     func wakeUp() {
         sleeping = false
         UIScreen.main.brightness = max(savedBrightness, 0.35)
+        // 回来之后重新顶住，不让它自己再锁
+        UIApplication.shared.isIdleTimerDisabled = true
         lastTouch = Date()
     }
 
@@ -422,12 +428,12 @@ struct RootView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 VStack(spacing: h * 0.008) {
-                    Text("轻触唤醒")
+                    Text("已休眠")
                         .font(.system(size: h * 0.028, weight: .semibold))
-                        .foregroundColor(.white.opacity(0.18))
-                    Text("点一下屏幕就回来")
+                        .foregroundColor(.white.opacity(0.16))
+                    Text("系统将按「自动锁定」真正熄屏 · 点一下屏幕回来")
                         .font(.system(size: h * 0.018))
-                        .foregroundColor(.white.opacity(0.1))
+                        .foregroundColor(.white.opacity(0.09))
                 }
             }
             .contentShape(Rectangle())
