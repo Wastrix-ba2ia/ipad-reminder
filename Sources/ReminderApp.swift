@@ -287,6 +287,10 @@ struct RootView: View {
     @State private var shiftAnchor: Date = Date()
     @State private var lastTouch: Date = Date()
     @State private var dimAmount: Double = 0
+    // 右下角「关闭」：一键把屏幕休眠（亮度归零 + 全黑遮罩），轻触任意处唤醒
+    @State private var sleeping = false
+    @State private var savedBrightness: CGFloat = 0.7
+    @Environment(\.scenePhase) private var scenePhase
     // 跟电脑联动：电脑键鼠有没有在动
     @StateObject private var pc = PCLink()
     @AppStorage("usePCIdle") private var usePCIdle: Bool = true
@@ -315,6 +319,7 @@ struct RootView: View {
                     .ignoresSafeArea()
             )
             .overlay(dimLayer(h: h))
+            .overlay(sleepLayer(h: h))
         }
         .onReceive(tick) { t in
             now = t
@@ -329,7 +334,7 @@ struct RootView: View {
                 lastPull = t
                 pc.pullPending()
             }
-            guard antiBurnIn else {
+            guard antiBurnIn, !sleeping else {
                 if dimAmount != 0 { dimAmount = 0 }
                 return
             }
@@ -358,6 +363,10 @@ struct RootView: View {
             pc.onItems = { lines in
                 for line in lines { store.add(line) }
             }
+        }
+        .onChange(of: scenePhase) { p in
+            // 从后台回到前台时，避免屏幕还停在黑屏
+            if p == .active && sleeping { wakeUp() }
         }
         .sheet(isPresented: $showAdd) { AddSheet { text in store.add(text) } }
         .sheet(isPresented: $showStats) { StatsSheet(pc: pc) }
@@ -392,6 +401,40 @@ struct RootView: View {
     }
 
     func touched() { lastTouch = Date() }
+
+    // MARK: 休眠（右下角「关闭」）
+    func goSleep() {
+        savedBrightness = UIScreen.main.brightness
+        sleeping = true
+        dimAmount = 0
+        // 亮度归零 + 全黑遮罩，看起来就是关机熄屏
+        UIScreen.main.brightness = 0
+    }
+
+    func wakeUp() {
+        sleeping = false
+        UIScreen.main.brightness = max(savedBrightness, 0.35)
+        lastTouch = Date()
+    }
+
+    @ViewBuilder func sleepLayer(h: CGFloat) -> some View {
+        if sleeping {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                VStack(spacing: h * 0.008) {
+                    Text("轻触唤醒")
+                        .font(.system(size: h * 0.028, weight: .semibold))
+                        .foregroundColor(.white.opacity(0.18))
+                    Text("点一下屏幕就回来")
+                        .font(.system(size: h * 0.018))
+                        .foregroundColor(.white.opacity(0.1))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { wakeUp() }
+            .ignoresSafeArea()
+        }
+    }
 
     // 顶部
     @ViewBuilder func header(h: CGFloat, w: CGFloat) -> some View {
@@ -481,7 +524,7 @@ struct RootView: View {
 
     @ViewBuilder func footer(h: CGFloat, w: CGFloat) -> some View {
         HStack(spacing: h * 0.018) {
-            Text("点一行 = 完成　左右滑动 = 删除")
+            Text("点一次=完成　滑动=删除")
                 .font(.system(size: h * 0.022))
                 .foregroundColor(Color.inkFaint)
                 .lineLimit(1)
@@ -508,6 +551,16 @@ struct RootView: View {
                     .padding(.horizontal, h * 0.026)
                     .padding(.vertical, h * 0.008)
                     .background(Capsule().fill(Color.ink))
+            }
+            .buttonStyle(PlainButtonStyle())
+            // 最右下角：一键休眠
+            Button(action: { touched(); goSleep() }) {
+                Text("关闭")
+                    .font(.system(size: h * 0.022, weight: .heavy))
+                    .foregroundColor(Color.inkSoft)
+                    .padding(.horizontal, h * 0.020)
+                    .padding(.vertical, h * 0.008)
+                    .background(Capsule().stroke(Color.inkSoft.opacity(0.45), lineWidth: 1))
             }
             .buttonStyle(PlainButtonStyle())
         }
