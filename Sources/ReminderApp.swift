@@ -80,7 +80,13 @@ final class Store: ObservableObject {
     }
 
     func undoneCount() -> Int { items.filter { !$0.done }.count }
-    func doneCount() -> Int { items.filter { $0.done }.count + deletedToday }
+    // 只把「今天完成的」算进今日已完成，昨天留下来做参照的那条不占数
+    func doneCount() -> Int {
+        items.filter { item in
+            guard item.done, let at = item.doneAt else { return false }
+            return Calendar.current.isDateInToday(at)
+        }.count + deletedToday
+    }
 
     private func load() {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -100,16 +106,29 @@ final class Store: ObservableObject {
     }
 
     /// 跨天：清掉昨天及更早完成的条目，未完成的留着并保留起始时间；当天完成计数归零
+    /// 清理完若清单不到 6 条，把最后完成的那一条留下来（保持已完成状态），
+    /// 免得第二天一开屏清单被清空、看不到昨天收尾的那件事
     func rolloverIfNeeded() {
         let t = Store.dayString()
         if day.isEmpty { day = t; save(); return }
         guard day != t else { return }
         let calendar = Calendar.current
-        items = items.filter { item in
+        let old = items
+        let kept = old.filter { item in
             guard item.done else { return true }
             guard let at = item.doneAt else { return false }
             return calendar.isDateInToday(at)   // 今天刚完成但已跨零点的情况保留
         }
+        var result = kept
+        if result.count < 6 {
+            let dropped = old.filter { item in
+                !kept.contains(where: { $0.id == item.id }) && item.done && item.doneAt != nil
+            }
+            if let last = dropped.max(by: { ($0.doneAt ?? Date.distantPast) < ($1.doneAt ?? Date.distantPast) }) {
+                result.append(last)
+            }
+        }
+        items = old.filter { item in result.contains(where: { $0.id == item.id }) }  // 维持原顺序
         deletedToday = 0
         day = t
         save()
