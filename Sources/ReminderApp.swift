@@ -120,12 +120,13 @@ final class Store: ObservableObject {
             return calendar.isDateInToday(at)   // 今天刚完成但已跨零点的情况保留
         }
         var result = kept
+        // 不足 6 条：从最近完成的往前补，把板面补到 6 条（这些是「昨天/之前完成的」参照）
         if result.count < 6 {
             let dropped = old.filter { item in
                 !kept.contains(where: { $0.id == item.id }) && item.done && item.doneAt != nil
-            }
-            if let last = dropped.max(by: { ($0.doneAt ?? Date.distantPast) < ($1.doneAt ?? Date.distantPast) }) {
-                result.append(last)
+            }.sorted { ($0.doneAt ?? Date.distantPast) > ($1.doneAt ?? Date.distantPast) }
+            for item in dropped where result.count < 6 {
+                result.append(item)
             }
         }
         items = old.filter { item in result.contains(where: { $0.id == item.id }) }  // 维持原顺序
@@ -172,6 +173,10 @@ final class Store: ObservableObject {
         items[i].done.toggle()
         if items[i].done {
             let at = Date()
+            // 之前完成的参照行重新打勾时，按现在重新起算，不继承旧起始时间
+            if let old = items[i].doneAt, !Calendar.current.isDateInToday(old) {
+                items[i].start = at
+            }
             items[i].doneAt = at
             stats.append(StatRecord(title: items[i].title, start: items[i].start, at: at))
         } else {
@@ -181,11 +186,20 @@ final class Store: ObservableObject {
                 }
             }
             items[i].doneAt = nil
+            // 之前完成的行取消勾选 = 重新开始做，从此刻计时
+            if !Calendar.current.isDateInToday(items[i].start) { items[i].start = Date() }
         }
         save()
     }
 
     func remove(_ id: UUID) {
+        // 删掉「之前完成」的参照行，不算进今日完成数
+        if let item = items.first(where: { $0.id == id }),
+           item.done, let at = item.doneAt, !Calendar.current.isDateInToday(at) {
+            items.removeAll { $0.id == id }
+            save()
+            return
+        }
         items.removeAll { $0.id == id }
         deletedToday += 1
         save()
@@ -611,7 +625,7 @@ struct RootView: View {
     }
     func progressText() -> String {
         let u = store.undoneCount(), d = store.doneCount()
-        if store.items.isEmpty && d == 0 { return "今天还没有安排" }
+        if u == 0 && d == 0 { return "今天还没有安排" }
         if u == 0 { return "今天全部完成 · 共 \(d) 件" }
         return "还剩 \(u) 件 · 已完成 \(d)"
     }
@@ -669,6 +683,12 @@ struct RowView: View {
     }
 
     private var subTimeText: String { item.time == "全天" ? "" : item.time }
+
+    // 今天完成 / 之前完成（用来补满板面的参照行）
+    private var doneLabel: String {
+        guard let at = item.doneAt else { return "已完成" }
+        return Calendar.current.isDateInToday(at) ? "已完成" : "之前完成"
+    }
 
     var body: some View {
         ZStack {
@@ -737,7 +757,7 @@ struct RowView: View {
                             }
                         )
                     if item.done {
-                        Text("已完成")
+                        Text(doneLabel)
                             .font(.system(size: h * 0.0175, weight: .bold))
                             .foregroundColor(Color.doneGreen)
                             .fixedSize()
