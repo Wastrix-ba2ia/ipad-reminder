@@ -64,6 +64,7 @@ final class Store: ObservableObject {
         load()
         rolloverIfNeeded()
         seedIfEmpty()
+        topUpFromHistory()
     }
 
     // 当天日期串
@@ -132,6 +133,21 @@ final class Store: ObservableObject {
         items = old.filter { item in result.contains(where: { $0.id == item.id }) }  // 维持原顺序
         deletedToday = 0
         day = t
+        save()
+        topUpFromHistory()
+    }
+
+    /// 板面不足 6 条时，用历史里的完成记录补满（这些是「之前完成」的参照行）
+    func topUpFromHistory() {
+        guard items.count < 6 else { return }
+        var used = Set(items.map { $0.title })
+        for s in stats.sorted(by: { $0.at > $1.at }) {
+            if items.count >= 6 { break }
+            guard !used.contains(s.title) else { continue }
+            used.insert(s.title)
+            items.append(Item(time: "全天", title: s.title, note: "",
+                              done: true, start: s.start, doneAt: s.at))
+        }
         save()
     }
 
@@ -563,8 +579,14 @@ struct RootView: View {
 
     @ViewBuilder func footer(h: CGFloat, w: CGFloat) -> some View {
         HStack(spacing: h * 0.018) {
+            // 左下角：版本号（用来确认装的是哪一版）
+            Text(appVersion)
+                .font(.system(size: h * 0.016, weight: .semibold, design: .monospaced))
+                .foregroundColor(Color.inkFaint.opacity(0.85))
+                .lineLimit(1)
+                .fixedSize()
             Text("点一次=完成　滑动=删除")
-                .font(.system(size: h * 0.022))
+                .font(.system(size: h * 0.021))
                 .foregroundColor(Color.inkFaint)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
@@ -635,6 +657,13 @@ struct RootView: View {
     func clockSS() -> String {
         let f = DateFormatter(); f.dateFormat = "ss"; return f.string(from: now)
     }
+    // 左下角显示的版本号
+    var appVersion: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        return "v\(v)(\(b))"
+    }
+
     // 右下角那行小字：电脑现在算不算「有人在用」
     func pcLabel() -> String {
         if !usePCIdle { return "电脑联动 关" }
